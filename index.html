@@ -1396,6 +1396,18 @@ function shareExtPNG(t){const X=extScore(t),W=tWinner(t),opp=t.opp||'Other team'
   buildPNG({title:t.name,subtitle:`${CLUB} vs ${opp}`+(t.date?' · '+fd(t.date,{day:'numeric',month:'short',year:'numeric'}):''),name:'RBS-vs-'+opp.replace(/\W+/g,'_')+'.png',sections:secs,
     foot:['Win = 2 points to the club · Equal points → score difference',...(t.venue?['📍 '+t.venue]:[]),...(t.result?['⭐ '+t.result]:[])]})}
 
+/* ---------- reset daily matches (admin) ---------- */
+function rsList(){const sc=($('#rsScope')||{}).value||'all',d=($('#rsDate')||{}).value||today();
+  return D.matches.filter(m=>sc==='all'||(sc==='before'?m.date<=d:ym(m.date)===ym(d)))}
+function rsCount(){const sc=$('#rsScope').value,d=$('#rsDate').value,n=rsList().length;
+  $('#rsInfo').innerHTML=`${pl(n,'match')} will be deleted${sc==='before'?' (up to '+fd(d,{day:'numeric',month:'short',year:'numeric'})+')':sc==='month'?' ('+monthName(ym(d))+')':''}.`}
+function dlMatches(){dl(`rbs-matches-backup-${today()}.json`,JSON.stringify(D.matches,null,1),'application/json')}
+async function resetMatches(){if(!isAdmin())return;const list=rsList();if(!list.length)return toast('No matches to delete');
+  if(!confirm(`Delete ${pl(list.length,'match')} permanently from the Google Sheet and all phones?\n\nTip: tap “Download matches backup first” if you may need them later.`))return;
+  if(prompt('Type RESET to confirm')!=='RESET')return toast('Cancelled');
+  const ids=new Set(list.map(m=>m.id));D.matches=D.matches.filter(m=>!ids.has(m.id));saveLocal();render();
+  let n=0;for(const m of list){await matchOp('delMatch',{id:m.id});n++;if(n%5===0||n===list.length)toast(`🧹 Deleting… ${n}/${list.length}`)}
+  if(apiUrl())await push('Reset matches',false);toast(`✅ ${pl(list.length,'match')} deleted`);render()}
 /* ---------- MONTHLY REPORT ---------- */
 const ym=d=>d.slice(0,7);
 const monthName=m=>new Date(m+'-15T12:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'});
@@ -1413,6 +1425,35 @@ function monthReport(m){
   return {m,rows,admin,tot,sessions:sess.length,lastDate,fund:c1.fund,pending:c1.pending,
     due:rows.filter(r=>r.p.id!==D.adminId).reduce((t,r)=>t+Math.min(0,r.bal),0),adv:rows.filter(r=>r.p.id!==D.adminId).reduce((t,r)=>t+Math.max(0,r.bal),0)};
 }
+/* ---------- monthly "Attendance & Payments" tabs written into the Google Sheet on every admin save ---------- */
+function monthSheet(m){
+  const R=monthReport(m),sess=D.sessions.filter(s=>ym(s.date)===m),pays=D.payments.filter(x=>ym(x.date)===m);
+  const dates=[...new Set([...sess.map(s=>s.date),...pays.map(x=>x.date)])].sort();
+  const ms={};mStats(D.matches.filter(x=>ym(x.date)===m)).forEach(o=>ms[o.id]=o);
+  const sOn=d=>sess.find(s=>s.date===d),dl=d=>"'"+fd(d,{day:'numeric',month:'short'})+' ('+fd(d,{weekday:'short'})+')';
+  const H=['S.N','Name','Opening b/f',...dates.map(dl),'Days played','Matches','Wins','Month fee','Paid','Balance','Status'],W=H.length,nd=dates.length;
+  const V=[],K=[],hl=[],red=[];const add=(row,k)=>{while(row.length<W)row.push('');V.push(row);K.push(k)};
+  const stamp=new Date().toLocaleString('en-GB',{timeZone:'Asia/Riyadh',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  add([`RACKET BOND STRIKERS — ${monthName(m)} · Attendance & Payments`],'title');
+  add([`Auto-updated from the app on every admin save · last update ${stamp} (KSA). Changes typed here are overwritten — edit in the app.`],'note');
+  add([],'blank');
+  add(['ATTENDANCE & FEE CHARGED (amount = fee for each day played)'],'section');add(H,'head');
+  R.rows.forEach(r=>{const id=r.p.id,adm=id===D.adminId,o=ms[id];const row=[r.p.sn,r.p.name+(adm?' (cash holder)':''),r.open];
+    dates.forEach((d,i)=>{const s=sOn(d);if(s&&s.attendance.includes(id)){row.push(+s.fee);hl.push([V.length,3+i])}else row.push('')});
+    row.push(r.days,o?o.p:0,o?o.w:0,r.fee,r.paid,r.bal,adm?adminTxt(r.bal):statusTxt(r.bal).replace(/^\S+\s/,''));
+    if(r.bal<-0.001&&!adm)red.push([V.length,W-2]);add(row,'row')});
+  add(['','Players present','',...dates.map(d=>{const s=sOn(d);return s?s.attendance.length:''}),R.rows.reduce((a,r)=>a+r.days,0),'','',R.rows.reduce((a,r)=>a+r.fee,0),R.rows.reduce((a,r)=>a+r.paid,0),R.rows.reduce((a,r)=>a+r.bal,0)],'total');
+  add(['','Fee per player','',...dates.map(d=>{const s=sOn(d);return s?+s.fee:''})],'sub');
+  add(['','Court + shuttle cost','',...dates.map(d=>{const s=sOn(d);return s?(+s.court||0)+(+s.shuttle||0):''})],'sub');
+  add([],'blank');
+  add(['PAYMENTS RECEIVED (by payment date)'],'section');add(['S.N','Name','',...dates.map(dl),'Total paid'],'head');
+  R.rows.forEach(r=>{const id=r.p.id;let t=0;const row=[r.p.sn,r.p.name,''];
+    dates.forEach(d=>{const a=pays.filter(x=>x.playerId===id&&x.date===d).reduce((q,x)=>q+(+x.amount||0),0);t+=a;row.push(a||'')});row.push(t||'');add(row,'row')});
+  add(['','Collected','',...dates.map(d=>pays.filter(x=>x.date===d).reduce((q,x)=>q+(+x.amount||0),0)||''),pays.reduce((q,x)=>q+(+x.amount||0),0)],'total');
+  return {name:`${monthName(m)} · App`,values:V,kinds:K,hl,red,nd};
+}
+function sheetsForSheet(){const ms=monthsList().filter(m=>D.sessions.some(s=>ym(s.date)===m)||D.payments.some(x=>ym(x.date)===m));
+  return (window._allSheets?ms:ms.slice(0,2)).map(monthSheet)}
 function statusRowsForSheet(){const R=monthReport(ym(today()));return R.rows.map(r=>({'S.N':r.p.sn,Name:r.p.name,Month:monthName(R.m),Opening:r.open,'Days played':r.days,'Fee':r.fee,'Paid':r.paid,Balance:r.bal,Status:r.p.id===D.adminId?'Admin: '+adminTxt(r.bal):statusTxt(r.bal).replace(/^\S+\s/,'')}))}
 function vMonthCard(){
   const ms=monthsList();window._month=window._month&&ms.includes(window._month)?window._month:ms[0];
@@ -1498,6 +1539,15 @@ function vSettings(){
    <li><b>Court paid later</b> (e.g. 4 Nov: admin absent, paid on 5 Nov) → mark the session “Paid later” with the date. Players are still charged on the playing day. ⏳ shows while unpaid.</li>
    <li><b>Sign rule</b> → Minus = has to pay · Plus = paid extra. Admin: Plus = spent extra from pocket · Minus = holding team cash.</li>
    <li><b>Team fund</b> = fees charged above the real court + shuttle cost. Balances + fund + pending court always add to zero ${c.check===0?'✅':'⚠ (off by '+money(c.check)+')'}.</li></ul></div>
+  ${isAdmin()?`<div class="card"><h2>🧹 Reset match data</h2>
+   <div class="muted">Deletes daily matches from the Google Sheet <b>and</b> from all phones. Player of the day / week / month and the honours board are worked out from these matches, so they reset too. Accounts, attendance, players and tournaments are <b>not</b> touched.</div>
+   <label>What to delete</label><select id="rsScope" onchange="document.getElementById('rsDateBox').style.display=this.value==='all'?'none':'block';rsCount()">
+     <option value="all">All daily matches</option><option value="before">Matches up to and including a date</option><option value="month">One month</option></select>
+   <div id="rsDateBox" style="display:none"><label>Date / month</label><input type="date" id="rsDate" value="${addDays(today(),-1)}" onchange="rsCount()"></div>
+   <div class="muted" id="rsInfo" style="margin-top:8px">${pl(D.matches.length,'match')} will be deleted.</div>
+   <div class="btns" style="margin-top:10px"><button class="btn sec" onclick="dlMatches()">⬇️ Download matches backup first</button><button class="btn red" onclick="resetMatches()">🧹 Reset</button></div></div>`:''}
+  ${isAdmin()?`<div class="card"><h2>📄 Google Sheet monthly tabs</h2><div class="muted">Every admin save writes “<b>Month · App</b>” tabs (attendance, fees, payments, days &amp; matches played) into the Google Sheet for this month and last month. Needs the Sheets.gs add-on in Apps Script.</div>
+   <div class="btns" style="margin-top:10px"><button class="btn sec" onclick="window._allSheets=1;push('All month tabs').then(()=>window._allSheets=0)">🔄 Rewrite all months now</button></div></div>`:''}
   <div class="card"><h2>💾 Backup</h2><div class="btns"><button class="btn sec" onclick="dl('racket-bond-strikers-data.json',JSON.stringify(D,null,1),'application/json')">⬇️ JSON backup</button><button class="btn sec" onclick="exportCSV()">⬇️ Balances CSV</button><button class="btn sec" onclick="exportLedgerCSV()">⬇️ Session register CSV</button>${isAdmin()?`<label class="btn sec" style="margin:0;color:var(--ink)">⬆️ Import JSON<input type="file" accept=".json" style="display:none" onchange="importJSON(this)"></label>`:''}</div></div>
   <div class="muted" style="text-align:center;margin:20px 0">Racket Bond Strikers · Badminton Team Riyadh · Play together. Grow together.</div>`;
 }
@@ -1555,9 +1605,9 @@ async function push(msg,force){
   if(!isAdmin())return;if(!apiUrl())return toast('Connect the Google Sheet first (More tab)');
   syncing=true;updBadge();
   try{
-    let j=await api(null,{pin:adminPin,base:serverStamp,force:!!force,data:D,status:statusRowsForSheet()});
+    let j=await api(null,{pin:adminPin,base:serverStamp,force:!!force,data:D,status:statusRowsForSheet(),sheets:sheetsForSheet()});
     if(j.conflict){
-      if(confirm('Data was changed from another phone. OK = overwrite with YOUR version · Cancel = load the other version')){j=await api(null,{pin:adminPin,force:true,data:D,status:statusRowsForSheet()})}
+      if(confirm('Data was changed from another phone. OK = overwrite with YOUR version · Cancel = load the other version')){j=await api(null,{pin:adminPin,force:true,data:D,status:statusRowsForSheet(),sheets:sheetsForSheet()})}
       else{dirty=false;syncing=false;return pull(true)}
     }
     if(!j.ok)throw new Error(j.error||'save failed');
